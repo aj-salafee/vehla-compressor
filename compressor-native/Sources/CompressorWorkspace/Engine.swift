@@ -540,7 +540,7 @@ struct CompressionEngine: Sendable {
                     try? fm.removeItem(at: partial)
                     // Only remove the exact copy created by copyOriginal in this call;
                     // never touch the user's original source file.
-                    if let originalCopy, originalCopy.standardizedFileURL != source.standardizedFileURL {
+                    if let originalCopy, Self.resolvedPath(originalCopy) != Self.resolvedPath(source) {
                         try? fm.removeItem(at: originalCopy)
                     }
                     throw error
@@ -667,8 +667,8 @@ struct CompressionEngine: Sendable {
     /// Saves a copy of the original in the destination and returns where it
     /// went, or nil when the original already lives in the destination.
     private func copyOriginal(_ source: URL) throws -> URL? {
-        let parent = source.deletingLastPathComponent().standardizedFileURL.path
-        if parent == destination.standardizedFileURL.path { return nil } // already there
+        let parent = Self.resolvedPath(source.deletingLastPathComponent())
+        if parent == Self.resolvedPath(destination) { return nil } // already there
         let target = Self.uniqueURL(in: destination, name: source.lastPathComponent)
         try FileManager.default.copyItem(at: source, to: target)
         return target
@@ -741,8 +741,34 @@ struct CompressionEngine: Sendable {
     }
 
     static func isInside(_ child: URL, _ parent: URL) -> Bool {
-        let c = child.standardizedFileURL.path, p = parent.standardizedFileURL.path
-        return c == p || c.hasPrefix(p + "/")
+        let c = resolvedPath(child), p = resolvedPath(parent)
+        return c == p || c.hasPrefix(p == "/" ? "/" : p + "/")
+    }
+
+    /// The real location of `url`, with symbolic links resolved, so two paths
+    /// to the same folder compare equal. The deepest part of the path that
+    /// exists is resolved with realpath(3), then any parts that don't exist yet
+    /// (such as mirror folders about to be created) are added back unchanged.
+    /// Foundation's resolvingSymlinksInPath() isn't used: it leaves a path that
+    /// doesn't exist completely unresolved, so an existing folder and a
+    /// not-yet-created folder inside it would stop comparing as nested.
+    static func resolvedPath(_ url: URL) -> String {
+        var existing = url.standardizedFileURL
+        var missing: [String] = []
+        while true {
+            if let real = realpath(existing.path, nil) {
+                defer { free(real) }
+                var path = String(cString: real)
+                for name in missing.reversed() {
+                    path += path.hasSuffix("/") ? name : "/" + name
+                }
+                return path
+            }
+            let up = existing.deletingLastPathComponent().standardizedFileURL
+            if up.path == existing.path { return url.standardizedFileURL.path }
+            missing.append(existing.lastPathComponent)
+            existing = up
+        }
     }
 }
 
